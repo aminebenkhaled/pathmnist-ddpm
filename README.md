@@ -1,48 +1,86 @@
-# Class-conditional DDPM for histopathology images
+# Generating synthetic histopathology images with diffusion
 
-A PyTorch diffusion model that generates 28×28 colon tissue images for the nine classes of
-PathMNIST. A U-Net with 9M parameters, trained for 4 h 13 on one Kaggle T4 GPU, reaches an
-**FID of 14.77**.
+Medical images are hard to share: privacy rules keep most of them inside hospitals. A generative
+model offers a possible way around this, by learning what tissue looks like and then drawing new
+images that belong to no patient.
+
+This project builds such a model from its basic parts in PyTorch. Starting from pure noise, it
+draws colon tissue of a chosen type, among nine: tumor, normal mucosa, lymphocytes, and so on.
 
 ![Generated tissue, one row per class, after 45 and 75 epochs](assets/samples.png)
 
-*Generated images, eight per class (EMA weights, 50 DDIM steps, guidance 3).*
+*Every image above is generated. Each row is one tissue type.*
 
-## Results
+## The idea
+
+Destroying an image is easy: add a little noise, a thousand times. The model learns the way back.
+
+```mermaid
+flowchart LR
+    A[Real image] -->|add noise, level t| B[Noisy image]
+    B --> C[U-Net]
+    D[Level t and tissue type] --> C
+    C --> E[Predicted noise]
+    E -->|compare with the noise added| F[Loss]
+```
+
+Any noise level can be reached in one step, which makes training a simple regression:
+
+$$x_t = \sqrt{\bar\alpha_t}\,x_0 + \sqrt{1-\bar\alpha_t}\,\varepsilon
+\qquad
+L = \mathbb{E}\,\lVert \varepsilon - \varepsilon_\theta(x_t, t, y) \rVert^2$$
+
+To create an image, the network starts from random noise and removes a bit of it at each step,
+while being told which tissue to draw.
+
+## What the experiments show
+
+**1. Exaggerating the class makes the images more realistic.** The network predicts the noise twice,
+with and without the tissue label, and the difference is amplified by a factor `w`
+(classifier-free guidance). This cuts the FID, a distance between real and generated images, by 40%.
 
 | Guidance `w` | FID ↓ |
 |---|---|
-| 0 (class label only) | 24.58 |
+| 0 | 24.58 |
 | **1** | **14.77** |
 
-- Classifier-free guidance lowers the FID by 40%.
-- The training loss is almost flat from epoch 42 (0.0233) to epoch 75 (0.0227), yet the images
-  keep improving, as the figure shows. The loss alone is a poor stopping criterion here.
+**2. The loss does not tell when to stop.** Between epochs 42 and 75 it only moves from 0.0233 to
+0.0227. Over almost the same period, glands, muscle fibres and tumor structures become much
+sharper, as the figure shows. Stopping on the loss plateau would have given a far worse model.
 
-**Protocol.** 10,000 random training images against 10,000 generated images with the same labels,
-both at 28×28; 50 deterministic DDIM steps; Inception features from `pytorch-fid`. FID depends on
-all of these choices, so compare it only with scores measured the same way. Raw values are in
+**3. The evaluation has to respect the class mix.** PathMNIST has 7,886 images of normal mucosa but
+12,885 of tumor. Generating as many images of each type would compare two different mixtures, so
+the generated set reuses the labels of the real one.
+
+<details>
+<summary>Evaluation protocol</summary>
+
+10,000 random training images against 10,000 generated images with the same labels, both at 28×28;
+50 deterministic DDIM steps; averaged (EMA) weights; Inception features from `pytorch-fid`. FID
+depends on all of these choices, so compare it only with scores measured the same way. The figure
+at the top uses `w = 3`, which gives sharper but less varied images. Raw values are in
 [`results/fid.csv`](results/fid.csv).
 
-## Method
+</details>
 
-- **Forward process and loss.** Linear schedule with 1000 noise levels. The network predicts the
-  noise and is trained with the simplified loss of [Ho et al. (2020)](https://arxiv.org/abs/2006.11239).
-- **Network.** U-Net with residual blocks, group normalisation, and self-attention at 16×16 and at
-  the bottleneck. The noise level and the class are embedded, summed, and added in every block.
-- **Guidance.** Labels are dropped 10% of the time, so one network provides both the conditional
-  and the unconditional prediction ([Ho & Salimans, 2022](https://arxiv.org/abs/2207.12598)).
-- **Sampling.** Ancestral DDPM (1000 steps) or [DDIM](https://arxiv.org/abs/2010.02502) (50 steps),
-  with an exponential moving average of the weights.
-- **Data.** Images are padded from 28×28 to 32×32 by reflection, flipped at random, and cropped
-  back after sampling.
+## Under the hood
+
+- **Network.** A U-Net with residual blocks and self-attention. The noise level and the tissue type
+  are turned into vectors and injected in every block.
+- **One network, two predictions.** During training the label is hidden 10% of the time, so the same
+  network learns to work with and without it. This is what makes guidance possible.
+- **Two samplers.** DDPM follows the 1000 steps with some randomness. DDIM takes 50 larger,
+  deterministic steps, for 20 times fewer network calls.
+- **Tested on a case with a known answer.** If the data set held a single image, the perfect noise
+  predictor would have an exact formula. The tests plug it in and check that both samplers
+  recover that image.
 
 ## Usage
 
 ```bash
 pip install -r requirements.txt
 
-# train (75 epochs); PathMNIST is downloaded on first use
+# train; PathMNIST is downloaded on first use
 python train.py --config configs/pathmnist28.yaml
 
 # generate 16 images of one class, saved to outputs/samples.png
@@ -55,7 +93,7 @@ python evaluate.py --checkpoint outputs/latest.pt --guidance 0 1
 pytest
 ```
 
-Training needs a GPU; sampling also works on a CPU. Trained weights are not included.
+One GPU is enough to train; sampling also works on a CPU. Trained weights are not included.
 
 ```
 train.py, sample.py, evaluate.py    command-line entry points
@@ -96,3 +134,9 @@ five epochs, are in [`team/`](team).
 The code started from the team's CIFAR-10 implementation. It was adapted to PathMNIST and
 refactored with the help of an AI assistant (Claude). Data: [MedMNIST v2](https://medmnist.com)
 (Yang et al., 2023).
+
+## References
+
+- Ho, Jain & Abbeel, [Denoising Diffusion Probabilistic Models](https://arxiv.org/abs/2006.11239), 2020
+- Song, Meng & Ermon, [Denoising Diffusion Implicit Models](https://arxiv.org/abs/2010.02502), 2020
+- Ho & Salimans, [Classifier-Free Diffusion Guidance](https://arxiv.org/abs/2207.12598), 2022
