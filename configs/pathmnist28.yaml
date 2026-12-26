@@ -1,0 +1,41 @@
+# Configuration of the published run: FID 14.77 at guidance 1.0.
+seed: 42
+
+data:
+  data_dir: ./data
+  image_size: 32            # 28x28 images, padded
+  num_workers: 4
+
+model:
+  in_channels: 3
+  base_channels: 64
+  channel_mults: [1, 2, 2, 2]
+  num_res_blocks: 2
+  attention_resolutions: [16]
+  dropout: 0.1
+  num_classes: 9
+  time_emb_dim: 256
+
+diffusion:
+  num_timesteps: 1000
+  schedule: linear          # linear or cosine
+  beta_start: 0.0001
+  beta_end: 0.02
+
+training:
+  batch_size: 128
+  num_epochs: 75
+  max_hours: 7              # stop cleanly before a cloud session ends
+  lr: 0.0002
+  weight_decay: 0.0
+  ema_decay: 0.9999
+  label_dropout: 0.1        # needed for classifier-free guidance
+  grad_clip: 1.0
+  use_amp: true
+  log_every_steps: 100
+  save_every_epochs: 5
+  output_dir: ./outputs
+
+preview:                    # image grid saved with each checkpoint
+  guidance: 3.0
+  ddim_steps: 50

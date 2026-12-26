@@ -1,0 +1,8 @@
+torch>=2.4
+torchvision
+medmnist>=3.0
+pytorch-fid==0.3.0
+numpy
+scipy
+pyyaml
+tqdm
